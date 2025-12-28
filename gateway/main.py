@@ -4,9 +4,17 @@ import requests
 
 app = FastAPI()
 
+# JWT configuration
 SECRET_KEY = "ztna-secret-key"
 ALGORITHM = "HS256"
+
+# Service URLs
 DEVICE_TRUST_URL = "http://localhost:8003/device/check"
+POLICY_ENGINE_URL = "http://localhost:8004/policy/check"
+INTERNAL_SERVICE_URL = "http://localhost:8005/data"
+
+# Gateway secret for internal service access
+GATEWAY_SECRET = "gateway-secret-key"
 
 def verify_token(token: str):
     try:
@@ -15,82 +23,52 @@ def verify_token(token: str):
         return None
 
 @app.get("/secure")
-def secure_endpoint(request: Request):
-    print("Secure endpoint called")
-
+def secure_endpoint(request: Request, action: str = "read"):
+    # Authorization header check
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
-        print("No authorization token provided")
         raise HTTPException(status_code=401, detail="Invalid token")
 
     token = auth_header.split(" ")[1]
     payload = verify_token(token)
 
     if not payload:
-        print("Token verification failed")
         raise HTTPException(status_code=401, detail="Invalid token")
 
-    print("Token valid, calling device trust service")
+    # Device trust check
+    device_response = requests.get(DEVICE_TRUST_URL, timeout=3)
+    device_result = device_response.json()
 
-    response = requests.get(DEVICE_TRUST_URL, timeout=3)
-    trust_result = response.json()
-    print("Device trust response:", trust_result)
-
-    if not trust_result.get("trusted"):
-        print("Device not trusted, access denied")
+    if not device_result.get("trusted"):
         raise HTTPException(status_code=403, detail="Untrusted device")
 
-    print("Device trusted, access granted")
-
-    return {
-        "message": "Access granted via ZTNA Gateway",
-        "user": payload.get("sub")
+    # Policy engine check
+    policy_payload = {
+        "role": payload.get("role"),
+        "action": action
     }
-from fastapi import FastAPI, Request, HTTPException
-from jose import jwt, JWTError
-import requests
 
-app = FastAPI()
+    policy_response = requests.post(
+        POLICY_ENGINE_URL,
+        json=policy_payload,
+        timeout=3
+    )
 
-SECRET_KEY = "ztna-secret-key"
-ALGORITHM = "HS256"
-DEVICE_TRUST_URL = "http://localhost:8003/device/check"
+    policy_result = policy_response.json()
 
-def verify_token(token: str):
-    try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
-        return None
+    if not policy_result.get("allowed"):
+        raise HTTPException(status_code=403, detail="Policy denied")
 
-@app.get("/secure")
-def secure_endpoint(request: Request):
-    print("Secure endpoint called")
-
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        print("No authorization token provided")
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    token = auth_header.split(" ")[1]
-    payload = verify_token(token)
-
-    if not payload:
-        print("Token verification failed")
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    print("Token valid, calling device trust service")
-
-    response = requests.get(DEVICE_TRUST_URL, timeout=3)
-    trust_result = response.json()
-    print("Device trust response:", trust_result)
-
-    if not trust_result.get("trusted"):
-        print("Device not trusted, access denied")
-        raise HTTPException(status_code=403, detail="Untrusted device")
-
-    print("Device trusted, access granted")
+    # Internal service access via gateway
+    internal_response = requests.get(
+        INTERNAL_SERVICE_URL,
+        headers={"X-Gateway-Auth": GATEWAY_SECRET},
+        timeout=3
+    )
 
     return {
-        "message": "Access granted via ZTNA Gateway",
-        "user": payload.get("sub")
+        "message": "Access granted to internal service",
+        "user": payload.get("sub"),
+        "role": payload.get("role"),
+        "internal_data": internal_response.json()
     }
